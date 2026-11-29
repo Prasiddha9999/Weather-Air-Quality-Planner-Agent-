@@ -3,6 +3,8 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from google.adk.agents.llm_agent import Agent
+from google.adk.models.google_llm import Gemini
+from google.genai.errors import ServerError
 
 from .tools import get_air_quality, get_weather
 
@@ -90,8 +92,29 @@ def build_instruction(_ctx) -> str:
     return SYSTEM_PROMPT.replace("__NOW__", datetime.now(ZoneInfo("Asia/Kathmandu")).isoformat())
 
 
+class FallbackGemini(Gemini):
+    """On a 5xx from Gemini (e.g. 503 "high demand"), retry the turn on the next model."""
+
+    fallbacks: list[str] = []
+
+    async def generate_content_async(self, llm_request, stream=False):
+        models = [llm_request.model or self.model, *self.fallbacks]
+        for i, name in enumerate(models):
+            llm_request.model = name
+            try:
+                async for response in super().generate_content_async(llm_request, stream):
+                    yield response
+                return
+            except ServerError:
+                if i == len(models) - 1:
+                    raise
+
+
 root_agent = Agent(
-    model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+    model=FallbackGemini(
+        model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        fallbacks=os.getenv("GEMINI_FALLBACK_MODELS", "gemini-flash-latest,gemini-2.5-flash-lite").split(","),
+    ),
     name="weather_air_quality_agent",
     description="Weather & Air Quality Assistant.",
     instruction=build_instruction,

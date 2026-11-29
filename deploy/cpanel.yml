@@ -1,0 +1,14 @@
+---
+# Copied to .cpanel.yml on the `deploy` branch by .github/workflows/deploy.yml.
+# The deploy branch holds only runtime files: weather_agent/, passenger_wsgi.py,
+# requirements.txt and web/ (the React build made in GitHub Actions).
+deployment:
+  tasks:
+    - export APP=/home/regmipra/weatheragent.regmicode.com
+    - export VENV=/home/regmipra/virtualenv/weatheragent.regmicode.com/3.11/bin/activate
+    - git archive --format=tar HEAD weather_agent passenger_wsgi.py requirements.txt | tar -x -C $APP
+    - mkdir -p $APP/frontend/build && rm -rf $APP/frontend/build/static
+    - git archive --format=tar HEAD:web | tar -x -C $APP/frontend/build
+    - cd $APP && . $VENV && pip install -q -r requirements.txt
+    - mkdir -p $APP/tmp && touch $APP/tmp/restart.txt
+    - cloudlinux-selector restart --json --interpreter python --app-root weatheragent.regmicode.com || true

@@ -1,61 +1,23 @@
 import os
-import sys
-import asyncio
-import logging
 from datetime import datetime
-from typing import Dict, Any
+from zoneinfo import ZoneInfo
+
 from google.adk.agents.llm_agent import Agent
 
-# ──────────────────────────────────────────────────────────────
-# Minimal logging
-# ──────────────────────────────────────────────────────────────
-logging.basicConfig(level=logging.WARNING)
-log = logging.getLogger("weather_agent")
-
-# ──────────────────────────────────────────────────────────────
-# MCP Wrapper
-# ──────────────────────────────────────────────────────────────
-class MCPServer:
-    """Async wrapper around MCP client tools (get_weather / get_air_quality)."""
-    def __init__(self):
-        # Import from parent agent directory
-        agent_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "agent"))
-        if agent_dir not in sys.path:
-            sys.path.insert(0, agent_dir)
-        from mcp_client import MCPClient  # type: ignore
-        self.client = MCPClient()
-
-    async def get_weather(self, location: str, start: str, end: str) -> Dict[str, Any]:
-        return await asyncio.to_thread(
-            self.client.call_tool,
-            "get_weather",
-            {"location": location, "start": start, "end": end, "units": "metric"},
-        )
-
-    async def get_air_quality(self, location: str) -> Dict[str, Any]:
-        return await asyncio.to_thread(
-            self.client.call_tool,
-            "get_air_quality",
-            {"location": location, "parameter": "pm25"},
-        )
-# ──────────────────────────────────────────────────────────────
-# Current Datetime Function
-# ──────────────────────────────────────────────────────────────
-def get_current_datetime():
-    return datetime.now().isoformat()
+from .tools import get_air_quality, get_weather
 
 # ──────────────────────────────────────────────────────────────
 # System Prompt (Weather & Air Quality)
 # ──────────────────────────────────────────────────────────────
-SYSTEM_PROMPT = f"""
+SYSTEM_PROMPT = """
 # System Role: Weather & Air Quality Assistant
 
 You are a specialized assistant that provides clear, accurate, and data-based weather and air-quality updates.
 
 ## Data Access
 You must use only the following MCP tools:
-- get_weather(location, start?, end?, units?)
-- get_air_quality(location, parameter?)
+- get_weather(location, start?, end?)
+- get_air_quality(location)
 
 Never fabricate or assume information.  
 If data is missing or unavailable, respond clearly with:
@@ -73,7 +35,7 @@ Always interpret relative time expressions automatically using the Asia/Kathmand
 - "next week" → +7 days
 - "yesterday" → -1 day
 
-The current system time (ISO format) is: **{get_current_datetime()}**
+The current system time (ISO format) is: **__NOW__**
 
 When resolving relative dates, use this reference timestamp and compute the correct target date automatically.  
 The resolved date must appear explicitly in the response (e.g., "Monday, November 10, 2025"), never use “today”, “tomorrow”, etc.
@@ -123,21 +85,15 @@ Air quality: Moderate (PM2.5 ≈ 35 µg/m³).
 # ──────────────────────────────────────────────────────────────
 # ADK Agent Registration
 # ──────────────────────────────────────────────────────────────
+def build_instruction(_ctx) -> str:
+    """Resolve "today"/"tomorrow" against the time of each request, not of process start."""
+    return SYSTEM_PROMPT.replace("__NOW__", datetime.now(ZoneInfo("Asia/Kathmandu")).isoformat())
+
+
 root_agent = Agent(
-    model="gemini-2.5-flash",
+    model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
     name="weather_air_quality_agent",
-    description="Weather & Air Quality Assistant using MCP tools.",
-    instruction=SYSTEM_PROMPT,
+    description="Weather & Air Quality Assistant.",
+    instruction=build_instruction,
+    tools=[get_weather, get_air_quality],
 )
-
-# Optional local test entrypoint
-if __name__ == "__main__":
-    async def main():
-        mcp = MCPServer()
-        while True:
-            msg = input("You: ")
-            if msg.lower() in ("quit", "exit"):
-                break
-            print(await root_agent(msg, mcp), "\n")
-
-    asyncio.run(main())

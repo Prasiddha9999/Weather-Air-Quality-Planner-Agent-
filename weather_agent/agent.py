@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from google.adk.agents.llm_agent import Agent
 from google.adk.models.google_llm import Gemini
 from google.genai import types
-from google.genai.errors import ServerError
+from google.genai.errors import ClientError, ServerError
 
 from .tools import get_air_quality, get_weather
 
@@ -101,7 +101,7 @@ def build_instruction(_ctx) -> str:
 
 
 class FallbackGemini(Gemini):
-    """On a 5xx from Gemini (e.g. 503 "high demand"), retry the turn on the next model."""
+    """On a 5xx, a 429 rate limit or a 404 retired model, retry the turn on the next model."""
 
     fallbacks: list[str] = []
 
@@ -113,8 +113,8 @@ class FallbackGemini(Gemini):
                 async for response in super().generate_content_async(llm_request, stream):
                     yield response
                 return
-            except ServerError:
-                if i == len(models) - 1:
+            except (ServerError, ClientError) as exc:
+                if i == len(models) - 1 or (isinstance(exc, ClientError) and exc.code not in (404, 429)):
                     raise
 
 
@@ -122,7 +122,7 @@ root_agent = Agent(
     model=FallbackGemini(
         model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
         retry_options=types.HttpRetryOptions(attempts=1),
-        fallbacks=os.getenv("GEMINI_FALLBACK_MODELS", "gemini-flash-latest,gemini-2.5-flash-lite").split(","),
+        fallbacks=os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.5-flash-lite,gemini-flash-latest").split(","),
     ),
     name="weather_air_quality_agent",
     description="Weather & Air Quality Assistant.",

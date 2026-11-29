@@ -1,0 +1,76 @@
+name: Deploy to Nest Nepal
+
+on:
+  push:
+    branches: [production]
+  workflow_dispatch:
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    env:
+      CPANEL_HOST: ${{ secrets.CPANEL_HOST }}
+      CPANEL_USER: ${{ secrets.CPANEL_USER }}
+      CPANEL_TOKEN: ${{ secrets.CPANEL_TOKEN }}
+      REPO_ROOT: /home/${{ secrets.CPANEL_USER }}/repositories/${{ github.event.repository.name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm ci && CI=false npm run build
+
+      - name: Publish runtime files to the deploy branch
+        env:
+          REMOTE: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+        run: |
+          set -euo pipefail
+          git clone -q --depth 1 --branch deploy "$REMOTE" out 2>/dev/null \
+            || { git init -q -b deploy out && git -C out remote add origin "$REMOTE"; }
+          find out -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -r weather_agent passenger_wsgi.py requirements.txt out/
+          cp deploy/cpanel.yml out/.cpanel.yml
+          cp -r frontend/build out/web
+          find out -name __pycache__ -prune -exec rm -rf {} +
+          cd out
+          git add -A
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "Deploy ${GITHUB_SHA::7}" || echo "No changes to deploy branch"
+          git push -q origin deploy
+
+      - name: Pull deploy branch into cPanel and deploy
+        run: |
+          set -euo pipefail
+          api() {
+            curl -sS --fail-with-body -G \
+              -H "Authorization: cpanel ${CPANEL_USER}:${CPANEL_TOKEN}" \
+              "https://${CPANEL_HOST}:2083/execute/$1" "${@:2}"
+          }
+          check() { echo "$1" | jq -e '.status == 1' >/dev/null || { echo "$1"; exit 1; }; }
+          out=$(api VersionControl/update --data-urlencode "repository_root=${REPO_ROOT}" --data-urlencode "branch=deploy"); check "$out"
+          out=$(api VersionControlDeployment/create --data-urlencode "repository_root=${REPO_ROOT}"); check "$out"
+          id=$(echo "$out" | jq -r '.data.deploy_id'); echo "Deploy id: $id"
+          for i in $(seq 1 120); do
+            sleep 5
+            row=$(api VersionControlDeployment/retrieve | jq -c --arg id "$id" '.data[] | select((.deploy_id|tostring) == $id)')
+            if echo "$row" | jq -e '.timestamps.succeeded' >/dev/null 2>&1; then echo "Deployed ✅"; exit 0; fi
+            if echo "$row" | jq -e '.timestamps.failed // .timestamps.canceled' >/dev/null 2>&1; then
+              echo "Deployment failed ❌ — log: $(echo "$row" | jq -r '.log_path // "cPanel → Git Version Control → Manage → Pull or Deploy"')"; exit 1
+            fi
+          done
+          echo "Deployment did not finish in 10 minutes — check cPanel → Git Version Control → Manage → Pull or Deploy"; exit 1

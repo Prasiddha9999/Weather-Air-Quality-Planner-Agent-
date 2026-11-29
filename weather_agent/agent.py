@@ -4,6 +4,7 @@ from zoneinfo import ZoneInfo
 
 from google.adk.agents.llm_agent import Agent
 from google.adk.models.google_llm import Gemini
+from google.genai import types
 from google.genai.errors import ServerError
 
 from .tools import get_air_quality, get_weather
@@ -67,6 +68,13 @@ Always answer in this structure:
 
 ---
 
+## Greetings and capability questions
+For a greeting, thanks, or "what can you do?", do not call tools and do not use the forecast format.
+Reply in 2–3 short sentences: you give forecasts, air quality, activity and clothing advice,
+and day comparisons for any city, and suggest one example question.
+
+---
+
 ## Fallbacks
 If both weather and air-quality data are unavailable:
 > "Weather and air-quality data temporarily unavailable. Please try again later."
@@ -113,6 +121,7 @@ class FallbackGemini(Gemini):
 root_agent = Agent(
     model=FallbackGemini(
         model=os.getenv("GEMINI_MODEL", "gemini-2.5-flash"),
+        retry_options=types.HttpRetryOptions(attempts=1),
         fallbacks=os.getenv("GEMINI_FALLBACK_MODELS", "gemini-flash-latest,gemini-2.5-flash-lite").split(","),
     ),
     name="weather_air_quality_agent",
